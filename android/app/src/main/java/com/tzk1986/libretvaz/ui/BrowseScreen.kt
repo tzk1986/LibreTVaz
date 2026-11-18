@@ -1250,10 +1250,15 @@ internal fun PanelLabel(s: String, small: Boolean = true) {
 // 用户 2026-11-05 终改：底色黑半透在纯黑背景上完全隐形——改白 20% 半透，与全 app 统一按钮（PillButton/TmBtn）同款
 @Composable
 internal fun FuncCard(icon: String?, name: String, onClick: () -> Unit) {
+    // 用户 2026-11-13 报「顶栏无选中框」：TVBox 焦点族（TmBtn 同款=40%红底+白描边）此前漏接本钮
+    var focused by remember { mutableStateOf(false) }
+    val fShape = RoundedCornerShape(10.dp)
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
-        color = TvColors.GhostBg, // C34（审计 #34）：白 20% 幽灵底 token（2026-11-05 定式）
+        modifier = Modifier.onFocusEvent { focused = it.isFocused }
+            .then(if (focused) Modifier.border(TvColors.StrokeW, TvColors.FocusStroke, fShape) else Modifier),
+        shape = fShape,
+        color = if (focused) TvColors.Red40 else TvColors.GhostBg, // 常态白 20% 幽灵底（C34）；焦点 40% 红（TVBox selector）
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),

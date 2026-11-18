@@ -172,21 +172,20 @@ private fun FsAct(
     var focused by remember { mutableStateOf(false) }
     val actSrc = remember { MutableInteractionSource() }
     val actPressed by actSrc.collectIsPressedAsState()
-    TextButton(
-        onClick = onClick,
-        enabled = !off,
-        interactionSource = actSrc,
-        contentPadding = PaddingValues(horizontal = tvu(4), vertical = 0.dp),
-        // M3 1.4.0 无 focusedContainerColor：焦点亮底折进 containerColor
-        colors = ButtonDefaults.textButtonColors(
-            // TVBox 复刻：焦点/按下→40%红底，未激活全屏透明（button_dialog_vod）
-            containerColor = tvBtnContainer(focused, actPressed, TvBtnKind.Fs),
-        ),
-        // 紧凑修订（用户 2026-11-10 手机实拍）：覆掉 M3 48dp 最小触控高的留白；
-        // 投影适配（2026-11-11）高改 tvu(40) 等比，随短边 dp 与字号同律
-        modifier = modifier.height(tvu(40)).semantics { contentDescription = desc }
+    // 用户 2026-11-13 报「选中框大于按钮」：M3 TextButton 的 48dp 最小触控盒把描边撑离红底——
+    // 即 TmBtn 2026-11-09 实锤并弃用的老结构，照搬其 Box 自绘处方：底/描边/点击同节点；
+    // 高度 tvu(40) 等比与内衬水平 tvu(4) 保持原值（紧凑修订+投影适配两档裁决不动）
+    val shape = RoundedCornerShape(TvColors.RadiusFs)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .height(tvu(40))
             .onFocusEvent { focused = it.isFocused; onFocused(it.isFocused) }
-            .then(if (focused) Modifier.border(TvColors.StrokeW, TvColors.FocusStroke, RoundedCornerShape(TvColors.RadiusFs)) else Modifier),
+            .background(tvBtnContainer(focused, actPressed, TvBtnKind.Fs), shape)
+            .then(if (focused) Modifier.border(TvColors.StrokeW, TvColors.FocusStroke, shape) else Modifier)
+            .clickable(interactionSource = actSrc, enabled = !off, onClick = onClick)
+            .semantics { contentDescription = desc }
+            .padding(horizontal = tvu(4)),
     ) {
         // 用户 2026-11-09 #134：res≠0 用 TVBox 解码矢量图标（vs_30 大小），文字钮保留给跳过/倍速等文本胶囊
         val fg = when {
