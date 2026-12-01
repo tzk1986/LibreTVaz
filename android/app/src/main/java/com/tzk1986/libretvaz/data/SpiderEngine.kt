@@ -121,25 +121,29 @@ object SpiderEngine {
     private val instances = ConcurrentHashMap<String, Any>()
     /** 加载失败负缓存（60s）：坏源反复点不触发下载/类查风暴 */
     private val failures = ConcurrentHashMap<String, Long>()
+    /** 装载锁按源 key 分段（增长受 MAX_VOD 封顶）：jar 下载是重 I/O，全局锁实测聚合搜索 43 waiters/6s */
+    private val loadLocks = ConcurrentHashMap<String, Any>()
 
     private fun key(s: VodSource) = PerfCore.norm(s.url) + "|" + (s.jar ?: "") + "|" + (s.ext ?: "")
 
-    /** 实例缓存取/装载（线程安全：装载临界区内双检，jar 下载在锁内但同 key 只发生一次） */
+    /** 实例缓存取/装载（同 key 装载互斥由分段锁保证；不同源 jar 下载并行） */
     private fun instance(source: VodSource): Any {
-        instances[key(source)]?.let { return it }
-        failures[key(source)]?.let { t ->
+        val k = key(source)
+        instances[k]?.let { return it }
+        failures[k]?.let { t ->
             if (System.currentTimeMillis() - t < 60_000L) error("spider 近期装载失败：${source.name}")
         }
-        synchronized(this) {
-            instances[key(source)]?.let { return it }
+        val lk = loadLocks.computeIfAbsent(k) { Any() }
+        synchronized(lk) {
+            instances[k]?.let { return it }
             val inst = try {
                 load(source)
             } catch (e: Throwable) {
-                failures[key(source)] = System.currentTimeMillis()
+                failures[k] = System.currentTimeMillis()
                 throw e as? Exception ?: RuntimeException(e)
             }
-            instances[key(source)] = inst
-            failures.remove(key(source))
+            instances[k] = inst
+            failures.remove(k)
             return inst
         }
     }
