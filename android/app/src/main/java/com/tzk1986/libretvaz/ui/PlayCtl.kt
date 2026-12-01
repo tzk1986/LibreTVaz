@@ -116,7 +116,7 @@ class ExoCtl(private val p: ExoPlayer) : PlayCtl {
  * load 先于 surface 就绪时挂起，surfaceCreated 再真正开播（防预览关待播态空转）。
  * 降级面（方案 §10-R5）：无次缓冲/无实时码率/无音轨切换/无软硬解选择。
  */
-class SysCtl(private val context: Context) : PlayCtl {
+class SysCtl(private val context: Context, private val headers: Map<String, String> = emptyMap()) : PlayCtl {
 
     private val mp = MediaPlayer().apply { setAudioStreamType(android.media.AudioManager.STREAM_MUSIC) }
     private val cbs = CopyOnWriteArrayList<PlayCtl.Cb>()
@@ -252,7 +252,9 @@ class SysCtl(private val context: Context) : PlayCtl {
             mp.reset()
             prepared = false
             mp.setSurface(s)
-            mp.setDataSource(context, Uri.parse(u), mapOf("User-Agent" to Http.CHROME_UA))
+            val h = LinkedHashMap<String, String>(mapOf("User-Agent" to (headers["User-Agent"] ?: Http.CHROME_UA)))
+            h.putAll(headers.filterKeys { !it.equals("User-Agent", true) })
+            mp.setDataSource(context, Uri.parse(u), h)
             mp.prepareAsync()
         }.onFailure { fireError("MEDIA_ERROR_IO", it.message ?: it.javaClass.simpleName) }
     }

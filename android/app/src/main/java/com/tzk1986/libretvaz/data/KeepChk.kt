@@ -19,7 +19,7 @@ object KeepChk {
     private val gate = DiskBacked(MemCache<String>(256), "keepchk:", { it }, { it })
 
     /** 返回是否有条目基线/徽标变化（调用方据此刷新列表） */
-    suspend fun run(repo: CmsRepository, store: KeepStore, zone: Boolean): Boolean {
+    suspend fun run(repo: CmsRepository, store: KeepStore, zone: Boolean, sources: List<VodSource> = emptyList()): Boolean {
         val items = store.list(zone)
         if (items.isEmpty()) return false
         val sem = Semaphore(3)
@@ -31,7 +31,8 @@ object KeepChk {
                         sem.withPermit {
                             val key = "keepchk:" + PerfCore.norm(x.vod.sourceUrl) + "|" + x.vod.vodId
                             if (gate.get(key, TTL) != null) return@withPermit
-                            val src = VodSource(x.vod.sourceName, x.vod.sourceUrl, isAdult = x.vod.isAdult)
+                            val src = sources.firstOrNull { it.url == x.vod.sourceUrl }
+                                ?: VodSource(x.vod.sourceName, x.vod.sourceUrl, isAdult = x.vod.isAdult)
                             val d = runCatching { repo.detail(src, x.vod.vodId) }.getOrNull()
                                 ?: return@withPermit
                             val eps = d.lines.maxOfOrNull { it.list.size } ?: 0

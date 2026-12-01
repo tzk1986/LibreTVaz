@@ -327,7 +327,7 @@ fun DetailScreen(
     com.tzk1986.libretvaz.data.ManualLine.init(context) // 方案1（用户 2026-11-12）：手动换线跨会话记录
 
     var itemS by remember { mutableStateOf(item) }
-    val source = remember(itemS) { VodSource(itemS.sourceName, itemS.sourceUrl, isAdult = itemS.isAdult) }
+    val source = remember(itemS) { store.resolve(itemS.sourceName, itemS.sourceUrl, itemS.isAdult) }
     var pendingResume by remember { mutableStateOf<ResumeCtx?>(null) }
     var loadedUrl by remember { mutableStateOf<String?>(null) }  // B19：playAt 最后装载 URL，判重播/晚到守卫
 
@@ -425,8 +425,8 @@ fun DetailScreen(
     }
 
     // TVBox 对标 F2+C6：引擎两档工厂——系统档=SysCtl 壳（无 Exo 独有能力，UI 降级显）；Exo 档透传行为逐 API 等价旧链
-    val player: PlayCtl = remember(hwDecode, engineX) {
-        if (engineX == 1) SysCtl(context) else ExoCtl(buildPlayer(context, hwDecode = hwDecode))
+    val player: PlayCtl = remember(hwDecode, engineX, source) {
+        if (engineX == 1) SysCtl(context, source.headers) else ExoCtl(buildPlayer(context, hwDecode = hwDecode, headers = source.headers))
     }
     fun lines(): List<PlayLine> = detail?.lines ?: emptyList()
     fun toast(s: String) = Toast.makeText(context, s, Toast.LENGTH_SHORT).show()

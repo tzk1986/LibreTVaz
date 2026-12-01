@@ -124,6 +124,48 @@ class SubscriptionParserTest {
         {"name":"r2","url":"https://repo/b.json"},
         {"name":"r3","url":"https://repo/broken.json"}]}"""
 
+    // ===== 方案A（用户 2026-12-01 批准 ABC）：base64 混淆解包 + 每源 headers =====
+
+    private val vodSiteJson = """{"sites":[{"name":"A","api":"https://a.com/api.php/provide/vod","type":1}]}"""
+
+    @Test
+    fun `base64 marker prefix unwrapped`() {
+        val b64 = java.util.Base64.getEncoder().encodeToString(vodSiteJson.toByteArray())
+        val p = SubscriptionParser.parse("base64**$b64")
+        assertEquals("tvbox", p.format)
+        assertEquals(listOf("A"), p.vod.map { it.name })
+    }
+
+    @Test
+    fun `base64 double-encoded segments unwrapped`() {
+        val enc = java.util.Base64.getEncoder()
+        val text = enc.encodeToString("base64".toByteArray()) + "**" + enc.encodeToString(vodSiteJson.toByteArray())
+        val p = SubscriptionParser.parse(text)
+        assertEquals(listOf("A"), p.vod.map { it.name })
+    }
+
+    @Test
+    fun `bare base64 blob without marker unwrapped`() {
+        val b64 = java.util.Base64.getEncoder().encodeToString(vodSiteJson.toByteArray())
+        val p = SubscriptionParser.parse(b64)
+        assertEquals(listOf("A"), p.vod.map { it.name })
+    }
+
+    @Test
+    fun `site headers imported onto source`() {
+        val text = """{"sites":[{"name":"H","api":"https://h.com/api.php/provide/vod","type":1,
+            "headers":{"User-Agent":"okhttp/4.9.1","Referer":"https://h.com/"}}]}"""
+        val p = SubscriptionParser.parse(text)
+        assertEquals(mapOf("User-Agent" to "okhttp/4.9.1", "Referer" to "https://h.com/"), p.vod[0].headers)
+        assertEquals("json", p.vod[0].kind)
+    }
+
+    @Test
+    fun `plain json config unaffected by unwrapper`() {
+        val p = SubscriptionParser.parse(vodSiteJson)
+        assertEquals("tvbox", p.format)
+    }
+
     @Test
     fun `multi repo expands with partial failure`() {
         val p = runBlocking {

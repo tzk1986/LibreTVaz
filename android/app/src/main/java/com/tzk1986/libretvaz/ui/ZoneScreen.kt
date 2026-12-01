@@ -157,7 +157,7 @@ fun ZoneScreen(
                         val kb = (if (force) null else ZSP.get(k, ZSP_TTL)) ?: runCatching {
                             sem.withPermit {
                                 if (s != speedSeq) return@withPermit -1L
-                                val src = VodSource(it.sourceName, it.sourceUrl, isAdult = true)
+                                val src = store.resolve(it.sourceName, it.sourceUrl, isAdult = true)
                                 val dk = zDetailKey(it)
                                 val d = ZDETAIL.get(dk, ZDETAIL_TTL) ?: repo.detail(src, it.vodId)
                                 d?.let { dd -> ZDETAIL.set(dk, dd) }

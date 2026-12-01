@@ -7,6 +7,46 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** 点播源 JSON 编解码（方案A/B/C 扩字段：kind/headers/ext/jar 仅非默认值落盘，旧数据缺字段回落默认） */
+internal object VodSourceCodec {
+    fun encode(list: List<VodSource>): String = JSONArray().apply {
+        list.forEach { s ->
+            put(JSONObject().apply {
+                put("name", s.name); put("url", s.url)
+                s.detail?.let { put("detail", it) }
+                if (s.isAdult) put("isAdult", true)
+                if (s.kind != VodSource.KIND_JSON) put("kind", s.kind)
+                if (s.headers.isNotEmpty()) put("headers", JSONObject(s.headers as Map<*, *>))
+                s.ext?.let { put("ext", it) }
+                s.jar?.let { put("jar", it) }
+            })
+        }
+    }.toString()
+
+    fun decode(json: String): List<VodSource> = runCatching {
+        val arr = JSONArray(json)
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val url = o.optString("url")
+            if (url.isBlank()) return@mapNotNull null
+            val name = o.optString("name").ifBlank { url.substringAfter("://").substringBefore('/').substringBefore(':') }
+            val headers = (o.opt("headers") as? JSONObject)?.let { h ->
+                buildMap { for (k in h.keys()) { val v = h.opt(k); if (v is String || v is Number || v is Boolean) put(k, v.toString()) } }
+            }.orEmpty()
+            val extRaw = o.opt("ext")
+            VodSource(
+                name = name, url = url,
+                detail = o.optString("detail").ifBlank { null },
+                isAdult = o.optBoolean("isAdult"),
+                kind = o.optString("kind").ifBlank { VodSource.KIND_JSON },
+                headers = headers,
+                ext = when (extRaw) { is String -> extRaw.ifBlank { null }; is JSONObject, is JSONArray -> extRaw.toString(); else -> null },
+                jar = o.optString("jar").ifBlank { null },
+            )
+        }
+    }.getOrDefault(emptyList())
+}
+
 /** 多点播源 + 多直播源的本地持久化管理（直连模式的核心配置） */
 class SourceStore(context: Context) {
     private val app = context.applicationContext
@@ -30,6 +70,11 @@ class SourceStore(context: Context) {
         lastRawLive = raw; lastListLive = list
         return list
     }
+
+    /** 按 URL 回查完整源（方案A/B/C）：摘要重建只带 name/url/isAdult，回查已存条目把 kind/headers/ext/jar 带回来 */
+    fun resolve(name: String, url: String, isAdult: Boolean = false): VodSource =
+        vodSources().firstOrNull { PerfCore.norm(it.url) == PerfCore.norm(url) }
+            ?: VodSource(name, url, isAdult = isAdult)
 
     /** 归池收编（web syncSrc→alignZonePool：每次读源前对齐，只升不降） */
     fun alignZone(): Boolean = Zone.align(app, this)
@@ -209,15 +254,7 @@ class SourceStore(context: Context) {
         return if (block(list)) { prefs.edit().putString(KEY_LIVE, encodeLive(list)).apply(); true } else false
     }
 
-    private fun encodeVod(list: List<VodSource>): String = JSONArray().apply {
-        list.forEach { s ->
-            put(JSONObject().apply {
-                put("name", s.name); put("url", s.url)
-                s.detail?.let { put("detail", it) }
-                if (s.isAdult) put("isAdult", true)
-            })
-        }
-    }.toString()
+    private fun encodeVod(list: List<VodSource>): String = VodSourceCodec.encode(list)
 
     private fun encodeLive(list: List<LiveSource>): String = JSONArray().apply {
         list.forEach { s ->
@@ -228,15 +265,7 @@ class SourceStore(context: Context) {
         }
     }.toString()
 
-    private fun decodeVod(json: String): List<VodSource> = runCatching {
-        val arr = JSONArray(json)
-        (0 until arr.length()).mapNotNull { i ->
-            val o = arr.optJSONObject(i) ?: return@mapNotNull null
-            val url = o.optString("url")
-            if (url.isBlank()) return@mapNotNull null
-            VodSource(o.optString("name").ifBlank { hostname(url) }, url, o.optString("detail").ifBlank { null }, o.optBoolean("isAdult"))
-        }
-    }.getOrDefault(emptyList())
+    private fun decodeVod(json: String): List<VodSource> = VodSourceCodec.decode(json)
 
     private fun decodeLive(json: String): List<LiveSource> = runCatching {
         val arr = JSONArray(json)

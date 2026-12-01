@@ -36,12 +36,48 @@ object SubscriptionParser {
     fun parse(text: String): ParsedSubscription = parseRoot(rootOf(text))
 
     private fun rootOf(text: String): Any {
-        val cleaned = sanitizeJson(text.removePrefix("﻿"))
-        return try {
-            JSONTokener(cleaned).nextValue()
-        } catch (e: Exception) {
-            throw IllegalArgumentException("订阅内容不是合法的 JSON")
+        val raw = text.removePrefix("﻿")
+        jsonStruct(raw)?.let { return it }
+        // 直解不出 JSON 结构才进混淆解包（避免把「// 注释 + JSON」误当 base64 吞掉）
+        var s = raw.trim()
+        repeat(3) {
+            s = unwrapLayer(s) ?: throw IllegalArgumentException("订阅内容不是合法的 JSON")
+            jsonStruct(s)?.let { return it }
         }
+        throw IllegalArgumentException("订阅内容不是合法的 JSON")
+    }
+
+    /** JSONTokener 对裸 token 也宽容返回字符串（如「base64**…」首段），须限定结构体才算解出；先去注释再判头（支持前置注释的 JSON） */
+    private fun jsonStruct(t: String): Any? = runCatching {
+        val cleaned = sanitizeJson(t)
+        val trimmed = cleaned.trimStart()
+        if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return@runCatching null
+        JSONTokener(cleaned).nextValue().takeIf { it is JSONObject || it is JSONArray }
+    }.getOrNull()
+
+    // 一层解包：优先剥 base64 双星标记与尾段，其次整体 b64；解出非空文本才继续（嵌套混淆靠循环）
+    private fun unwrapLayer(s: String): String? {
+        val candidates = ArrayList<String>()
+        Regex("^base64\\*\\*", RegexOption.IGNORE_CASE).find(s)?.let { candidates.add(s.removeRange(it.range)) }
+        if (s.contains("**")) candidates.add(s.substringAfterLast("**"))
+        candidates.add(s)
+        for (c in candidates) {
+            val d = runCatching { String(java.util.Base64.getMimeDecoder().decode(c), Charsets.UTF_8).trim() }
+                .getOrNull()
+            if (d != null && d.isNotBlank() && d != s) return d
+        }
+        return null
+    }
+
+    /** site.headers JSON 对象 → 扁平 map（值非基本类型的键丢弃） */
+    private fun parseHeaders(v: Any?): Map<String, String> {
+        val o = v as? JSONObject ?: return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        for (k in o.keys()) {
+            val x = o.opt(k)
+            if (x is String || x is Number || x is Boolean) out[k] = x.toString()
+        }
+        return out
     }
 
     private fun parseRoot(root: Any): ParsedSubscription = when {
@@ -229,7 +265,7 @@ object SubscriptionParser {
             val url = normalizeUrl(api, true) ?: run { skips.count++; continue }
             if (!seen.add(url)) continue
             if (out.size >= MAX_VOD) break
-            out.add(VodSource(name ?: hostnameOf(url), url))
+            out.add(VodSource(name ?: hostnameOf(url), url, headers = parseHeaders(site.opt("headers"))))
         }
         return out
     }

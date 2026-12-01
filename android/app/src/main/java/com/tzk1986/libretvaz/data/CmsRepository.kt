@@ -58,19 +58,19 @@ class CmsRepository {
     /** 单源搜索仅第 1 页（web Collect 一源一次 ac=videolist&wd=&pg=1 等价，交给上层并发） */
     suspend fun searchSourcePage1(source: VodSource, wd: String): List<VodSummary> = withContext(Dispatchers.IO) {
         val query = "ac=videolist&wd=${URLEncoder.encode(wd, "UTF-8")}&pg=1"
-        CmsParser.parseSearchList(fetchJson(apiUrl(source, query)), source)
+        CmsParser.parseSearchList(fetchJson(source, apiUrl(source, query)), source)
     }
 
     private suspend fun searchOneSource(source: VodSource, wd: String): List<VodSummary> {
         val query = "ac=videolist&wd=${URLEncoder.encode(wd, "UTF-8")}"
-        val firstJson = fetchJson(apiUrl(source, "$query&pg=1"))
+        val firstJson = fetchJson(source, apiUrl(source, "$query&pg=1"))
         val list = CmsParser.parseSearchList(firstJson, source).toMutableList()
         val pageCount = firstJson.optString("pagecount", "1").toIntOrNull()?.coerceIn(1, MAX_PAGES) ?: 1
         if (pageCount > 1) {
             val extras = coroutineScope {
                 (2..pageCount).map { pg ->
                     async(Dispatchers.IO) {
-                        runCatching { CmsParser.parseSearchList(fetchJson(apiUrl(source, "$query&pg=$pg")), source) }
+                        runCatching { CmsParser.parseSearchList(fetchJson(source, apiUrl(source, "$query&pg=$pg")), source) }
                             .getOrDefault(emptyList())
                     }
                 }.awaitAll()
@@ -83,13 +83,13 @@ class CmsRepository {
     /** 首页"最近更新"：带 ac=videolist 取完整字段——无参模式多数源不返回 vod_pic，海报墙会全空白 */
     suspend fun home(source: VodSource, page: Int): List<VodSummary> = withContext(Dispatchers.IO) {
         runCatching {
-            CmsParser.parseSearchList(fetchJson(apiUrl(source, "ac=videolist&pg=$page")), source)
+            CmsParser.parseSearchList(fetchJson(source, apiUrl(source, "ac=videolist&pg=$page")), source)
         }.getOrDefault(emptyList())
     }
 
     /** ac=list 取源分类（影视首页导航用） */
     suspend fun types(source: VodSource): List<VodType> = withContext(Dispatchers.IO) {
-        runCatching { CmsParser.parseTypes(fetchJson(apiUrl(source, "ac=list"))) }.getOrDefault(emptyList())
+        runCatching { CmsParser.parseTypes(fetchJson(source, apiUrl(source, "ac=list"))) }.getOrDefault(emptyList())
     }
 
     /** 按分类翻列表页，ac=videolist&t={typeId}&pg= */
@@ -109,7 +109,7 @@ class CmsRepository {
         if (lang.isNotEmpty()) sb.append("&lang=").append(URLEncoder.encode(lang, "UTF-8"))
         sb.append("&pg=").append(page)
         runCatching {
-            val json = fetchJson(apiUrl(source, sb.toString()))
+            val json = fetchJson(source, apiUrl(source, sb.toString()))
             CmsParser.parseSearchList(json, source) to json
         }.getOrDefault(emptyList<VodSummary>() to null)
     }
@@ -117,7 +117,7 @@ class CmsRepository {
     /** 拉详情并写 SWR 分片（web cacheSet(dk, d) 等价）；失败返回 null，旧缓存由调用方自行回读 */
     suspend fun detail(source: VodSource, id: String): VideoDetail? = withContext(Dispatchers.IO) {
         runCatching {
-            CmsParser.parseDetail(fetchJson(apiUrl(source, "ac=videolist&ids=${URLEncoder.encode(id, "UTF-8")}")), source)
+            CmsParser.parseDetail(fetchJson(source, apiUrl(source, "ac=videolist&ids=${URLEncoder.encode(id, "UTF-8")}")), source)
                 ?.also { DetailCache.store(source, id, it) }
         }.getOrNull()
     }
@@ -131,11 +131,13 @@ class CmsRepository {
         return base + (if (base.contains('?')) "&" else "?") + query
     }
 
-    /** 在途 GET 合并（web createDedupe 等价，⚠️6）：同 URL 并发只发一次请求，结果/异常广播给全部等待者 */
-    private suspend fun fetchJson(url: String): JSONObject = jsonDedupe.run(url) { loadJson(url) }
+    /** 在途 GET 合并（web createDedupe 等价，⚠️6）：同 URL 并发只发一次请求，结果/异常广播给全部等待者。
+     *  方案A：源 headers（如订阅配置的专属 UA/Referer）透传，覆盖默认 Chrome UA */
+    private suspend fun fetchJson(source: VodSource, url: String): JSONObject =
+        jsonDedupe.run(url) { loadJson(url, source.headers) }
 
-    private fun loadJson(url: String): JSONObject = try {
-        JSONObject(Http.get(url))
+    private fun loadJson(url: String, headers: Map<String, String>): JSONObject = try {
+        JSONObject(Http.get(url, extraHeaders = headers))
     } catch (e: Exception) {
         // 只记未知错误；超时/重置/HTTP 状态码等非 2xx/坏 JSON（源挂）属可预期，不进日志（用户 2026-11-03）
         val expected = ErrLog.isExpectedNet(e) ||

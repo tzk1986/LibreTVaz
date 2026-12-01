@@ -1,11 +1,22 @@
 package com.tzk1986.libretvaz.data
 
+/** kind：json=Apple CMS 直连（默认）；xml=type=2 XML 接口；spider=TVBox jar 爬虫（url 存类名，jar 存地址） */
 data class VodSource(
     val name: String,
     val url: String,
     val detail: String? = null,
     val isAdult: Boolean = false,
-)
+    val kind: String = KIND_JSON,
+    val headers: Map<String, String> = emptyMap(),
+    val ext: String? = null,
+    val jar: String? = null,
+) {
+    companion object {
+        const val KIND_JSON = "json"
+        const val KIND_XML = "xml"
+        const val KIND_SPIDER = "spider"
+    }
+}
 
 data class LiveSource(
     val name: String,

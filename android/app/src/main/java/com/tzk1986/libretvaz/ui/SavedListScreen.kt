@@ -22,6 +22,7 @@ import com.tzk1986.libretvaz.data.KeepChk
 import com.tzk1986.libretvaz.data.KeepStore
 import com.tzk1986.libretvaz.data.SavedItem
 import com.tzk1986.libretvaz.data.SettingsStore
+import com.tzk1986.libretvaz.data.SourceStore
 import com.tzk1986.libretvaz.data.VodSummary
 
 /**
@@ -159,7 +160,7 @@ fun KeepScreen(zone: Boolean, onBack: () -> Unit, onPick: (VodSummary) -> Unit, 
     var items by remember { mutableStateOf(store.list(zone)) }
     // web checkKeeps：进页触发比对（30min 门控在引擎内），有变化即刷新
     LaunchedEffect(zone) {
-        if (KeepChk.run(repo, store, zone)) items = store.list(zone)
+        if (KeepChk.run(repo, store, zone, SourceStore(context).vodSources())) items = store.list(zone)
     }
     SavedWall(
         title = if (zone) "专区收藏" else "收藏",

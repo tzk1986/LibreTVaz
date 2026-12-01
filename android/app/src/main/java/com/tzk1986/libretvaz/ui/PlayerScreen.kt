@@ -54,12 +54,18 @@ internal fun speedTagColor(cls: String): Color = when (cls) {
 }
 
 @OptIn(androidx.media3.common.util.UnstableApi::class)
-internal fun buildPlayer(context: android.content.Context, live: Boolean = false, hwDecode: Boolean = true): ExoPlayer {
+internal fun buildPlayer(
+    context: android.content.Context,
+    live: Boolean = false,
+    hwDecode: Boolean = true,
+    headers: Map<String, String> = emptyMap(), // 方案A：点播源专属 headers（UA/Referer 等）透传播放
+): ExoPlayer {
     // B17 OkHttp 播放数据源：HTTP/2 多路复用+大连接池（HLS 分片密集请求收益最大）。
     // 代理经 Http.applyGlobalProxy() 的 JVM 全局 ProxySelector 生效（OkHttp 默认走 ProxySelector.getDefault）
     // 重定向由 OkHttp 处理：followSslRedirects 默认 true（等价原跨协议放行）
     val dsf = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(PlayerHttp.client)
-        .setUserAgent(Http.CHROME_UA)
+        .setUserAgent(headers["User-Agent"] ?: Http.CHROME_UA)
+    if (headers.isNotEmpty()) dsf.setDefaultRequestProperties(HashMap(headers))
     // B17 缓冲画像：点播=默认深度（50/100s 防装载振荡）仅调低起播阈值 2.5→1.5s；直播=小缓冲低延迟
     // 防卡续（用户 2026-11-06 批准）：点播 rebuffer 恢复水位 5→10s——慢线卡顿后攒更足再复播，防「卡-播-卡」振荡
     val load = androidx.media3.exoplayer.DefaultLoadControl.Builder()
