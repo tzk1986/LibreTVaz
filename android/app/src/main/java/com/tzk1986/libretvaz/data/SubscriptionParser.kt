@@ -259,13 +259,20 @@ object SubscriptionParser {
             if (type == 3 || SPIDER_PATTERN.matcher(api).find()) { skips.count++; continue }
             if (!HTTP_PREFIX.matcher(api).find()) { skips.count++; continue }
             if (site.opt("searchable") == 0 || site.opt("searchable") == "0") { skips.count++; continue }
-            val importable = type == 1 ||
+            // 方案B：type=2 XML 接口直收（转换器 XmlCms 归一后走同一条解析链）
+            val importable = type == 1 || type == 2 ||
                 (type == null || type == 0 || type == 4) && CMS_API_PATTERN.matcher(api).find()
             if (!importable) { skips.count++; continue }
             val url = normalizeUrl(api, true) ?: run { skips.count++; continue }
             if (!seen.add(url)) continue
             if (out.size >= MAX_VOD) break
-            out.add(VodSource(name ?: hostnameOf(url), url, headers = parseHeaders(site.opt("headers"))))
+            out.add(
+                VodSource(
+                    name ?: hostnameOf(url), url,
+                    kind = if (type == 2) VodSource.KIND_XML else VodSource.KIND_JSON,
+                    headers = parseHeaders(site.opt("headers")),
+                ),
+            )
         }
         return out
     }

@@ -134,10 +134,12 @@ class CmsRepository {
     /** 在途 GET 合并（web createDedupe 等价，⚠️6）：同 URL 并发只发一次请求，结果/异常广播给全部等待者。
      *  方案A：源 headers（如订阅配置的专属 UA/Referer）透传，覆盖默认 Chrome UA */
     private suspend fun fetchJson(source: VodSource, url: String): JSONObject =
-        jsonDedupe.run(url) { loadJson(url, source.headers) }
+        jsonDedupe.run(url) { loadJson(source, url) }
 
-    private fun loadJson(url: String, headers: Map<String, String>): JSONObject = try {
-        JSONObject(Http.get(url, extraHeaders = headers))
+    private fun loadJson(source: VodSource, url: String): JSONObject = try {
+        val text = Http.get(url, extraHeaders = source.headers)
+        // 方案B：XML 型源先归一成 Apple JSON 形态，下游解析链共用
+        if (source.kind == VodSource.KIND_XML) XmlCms.toJson(text) else JSONObject(text)
     } catch (e: Exception) {
         // 只记未知错误；超时/重置/HTTP 状态码等非 2xx/坏 JSON（源挂）属可预期，不进日志（用户 2026-11-03）
         val expected = ErrLog.isExpectedNet(e) ||

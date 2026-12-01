@@ -166,6 +166,22 @@ class SubscriptionParserTest {
         assertEquals("tvbox", p.format)
     }
 
+    // ===== 方案B：type=2 XML 接口导入 =====
+
+    @Test
+    fun `type2 xml site imported with xml kind`() {
+        val text = """{"sites":[
+            {"name":"XML源","api":"https://x.com/api.php/provide/vod/at/xml/","type":2},
+            {"name":"不可搜","api":"https://y.com/vod.xml","type":2,"searchable":0},
+            {"name":"非http","api":"vod.xml","type":2}
+        ]}"""
+        val p = SubscriptionParser.parse(text)
+        assertEquals(listOf("XML源"), p.vod.map { it.name })
+        assertEquals("xml", p.vod[0].kind)
+        assertEquals("https://x.com/api.php/provide/vod/at/xml", p.vod[0].url)
+        assertEquals(2, p.skipped)
+    }
+
     @Test
     fun `multi repo expands with partial failure`() {
         val p = runBlocking {
