@@ -27,7 +27,9 @@ object SubscriptionParser {
     private const val MAX_VOD = 200
     private const val MAX_LIVE = 50
     private const val MAX_REPOS = 20
-    private val SPIDER_PATTERN = Pattern.compile("^csp_|\\.(?:jar|js|py)(?:[?#].*)?$", Pattern.CASE_INSENSITIVE)
+    private val CSP_NAME = Pattern.compile("^csp_", Pattern.CASE_INSENSITIVE)
+    private val SCRIPT_EXT = Pattern.compile("\\.(?:js|py)(?:[?#].*)?$", Pattern.CASE_INSENSITIVE)
+    private val JAR_EXT = Pattern.compile("\\.jar(?:[?#].*)?$", Pattern.CASE_INSENSITIVE)
     private val CMS_API_PATTERN =
         Pattern.compile("/api\\.php/provide/vod(?![^?#]*/at/xml)(?:[/?#]|$)", Pattern.CASE_INSENSITIVE)
     private val PROXY_URL = Pattern.compile("^proxy://", Pattern.CASE_INSENSITIVE)
@@ -236,18 +238,32 @@ object SubscriptionParser {
 
     private fun parseTvbox(root: JSONObject): ParsedSubscription {
         val skips = Skips()
-        val vod = collectSites(root.optJSONArray("sites") ?: JSONArray(), skips)
+        val vod = collectSites(root.optJSONArray("sites") ?: JSONArray(), skips, globalJar(root))
         val live = collectLives(root.optJSONArray("lives") ?: JSONArray(), skips)
         if (vod.isEmpty() && live.isEmpty()) {
             throw IllegalArgumentException(
-                if (skips.count > 0) "配置中没有可直接导入的源：已跳过 ${skips.count} 个条目（多为 Spider/XML）"
+                if (skips.count > 0) "配置中没有可直接导入的源：已跳过 ${skips.count} 个条目（多为脚本/代理/无效形态）"
                 else "配置中没有可用的站点（sites / lives 均为空）"
             )
         }
         return ParsedSubscription(optionalString(root.opt("name")), vod, live, skips.count, "tvbox")
     }
 
-    private fun collectSites(sites: JSONArray, skips: Skips): List<VodSource> {
+    /** 全局 spider 字段：字符串直存或 {"url":…} 对象（TVBox 两种写法都见） */
+    private fun globalJar(root: JSONObject): String? = when (val v = root.opt("spider")) {
+        is String -> v.trim().takeIf { it.isNotEmpty() }
+        is JSONObject -> optionalString(v.opt("url"))
+        else -> null
+    }
+
+    /** site.ext 原文（字符串/JSON 对象都转文本交给 spider init） */
+    private fun extOf(site: JSONObject): String? = when (val v = site.opt("ext")) {
+        is String -> v.trim().takeIf { it.isNotEmpty() }
+        is JSONObject -> v.toString()
+        else -> null
+    }
+
+    private fun collectSites(sites: JSONArray, skips: Skips, globalJar: String?): List<VodSource> {
         val seen = HashSet<String>()
         val out = ArrayList<VodSource>()
         for (i in 0 until sites.length()) {
@@ -256,9 +272,29 @@ object SubscriptionParser {
             val api = optionalString(site.opt("api"))
             val type = toNumber(site.opt("type"))
             if (api == null) { skips.count++; continue }
-            if (type == 3 || SPIDER_PATTERN.matcher(api).find()) { skips.count++; continue }
-            if (!HTTP_PREFIX.matcher(api).find()) { skips.count++; continue }
             if (site.opt("searchable") == 0 || site.opt("searchable") == "0") { skips.count++; continue }
+            // 方案C（用户 2026-12-01 批准）：type=3 / csp_ 短名 = spider 源，类名有效即导入；
+            // jar=站点自带 ?: 全局 spider；js/py 脚本与 api 误写为 URL 的仍跳过（运行时加载不了）
+            if (type == 3 || CSP_NAME.matcher(api).find()) {
+                if (HTTP_PREFIX.matcher(api).find() || SCRIPT_EXT.matcher(api).find() ||
+                    !CSP_NAME.matcher(api).find() && !api.contains('.')
+                ) { skips.count++; continue }
+                val jar = optionalString(site.opt("jar")) ?: globalJar
+                if (!seen.add("spider:$api:$jar")) continue
+                if (out.size >= MAX_VOD) break
+                out.add(
+                    VodSource(
+                        name ?: api, api,
+                        kind = VodSource.KIND_SPIDER,
+                        headers = parseHeaders(site.opt("headers")),
+                        ext = extOf(site),
+                        jar = jar,
+                    ),
+                )
+                continue
+            }
+            if (SCRIPT_EXT.matcher(api).find() || JAR_EXT.matcher(api).find()) { skips.count++; continue }
+            if (!HTTP_PREFIX.matcher(api).find()) { skips.count++; continue }
             // 方案B：type=2 XML 接口直收（转换器 XmlCms 归一后走同一条解析链）
             val importable = type == 1 || type == 2 ||
                 (type == null || type == 0 || type == 4) && CMS_API_PATTERN.matcher(api).find()

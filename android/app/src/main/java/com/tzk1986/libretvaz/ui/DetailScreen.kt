@@ -433,6 +433,25 @@ fun DetailScreen(
     fun linkOf(l: Int, e: Int): String? = lines().getOrNull(l)?.list?.getOrNull(e)?.link
     fun playAt(l: Int, e: Int, startPosMs: Long = 0) {
         val u = linkOf(l, e) ?: return
+        // 方案C（用户 2026-12-01 批准）：spider 源剧集存 id 非直链——起播时 playerContent 按需解析（TVBox 同语义），
+        // 解析失败=缓冲撤除+错误提示，交既有重试/换线兜底
+        if (source.kind == com.tzk1986.libretvaz.data.VodSource.KIND_SPIDER && !u.startsWith("http")) {
+            loadedUrl = u
+            errorHint = null
+            buffering = true
+            noPreview = false
+            scope.launch {
+                val flag = lines().getOrNull(l)?.flag.orEmpty()
+                val real = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    runCatching { com.tzk1986.libretvaz.data.SpiderEngine.playerContent(source, flag, u) }
+                        .onFailure { com.tzk1986.libretvaz.data.ErrLog.add("spider", "playerContent ${source.name}: ${it.message}") }
+                        .getOrNull()
+                }
+                if (real.isNullOrEmpty()) { buffering = false; errorHint = "本集播放地址解析失败" }
+                else { loadedUrl = real; player.load(real, startPosMs) }
+            }
+            return
+        }
         loadedUrl = u   // B19（审计 2026-11-11）：自动换线晚到判据——该 URL 已装载则不再重复重启
         errorHint = null
         buffering = true
@@ -442,7 +461,7 @@ fun DetailScreen(
         // 仅当当前线实测吞吐 ≥ 2×节目码率（A4）才预取；未测/判死/码率未知一律跳过，绝不与播放抢流。
         // T-C1：预取走 Exo 的 VideoCache 本地代理，系统档不命中该缓存=无收益，跳过
         // P1-1（审计 2026-11-11）：LineSpeed.cached 盘回灌（miss 时读文件+JSON）移出主线程
-        linkOf(l, e + 1)?.let { next ->
+        linkOf(l, e + 1)?.takeIf { it.startsWith("http") }?.let { next ->
             val lk = LineSpeed.key(itemS.sourceKey, itemS.vodId, e)
             scope.launch(Dispatchers.IO) {
                 val kbps = LineSpeed.cached(lk)?.getOrNull(l)

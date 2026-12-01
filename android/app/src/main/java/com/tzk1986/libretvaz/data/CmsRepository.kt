@@ -56,12 +56,21 @@ class CmsRepository {
     }
 
     /** 单源搜索仅第 1 页（web Collect 一源一次 ac=videolist&wd=&pg=1 等价，交给上层并发） */
-    suspend fun searchSourcePage1(source: VodSource, wd: String): List<VodSummary> = withContext(Dispatchers.IO) {
-        val query = "ac=videolist&wd=${URLEncoder.encode(wd, "UTF-8")}&pg=1"
-        CmsParser.parseSearchList(fetchJson(source, apiUrl(source, query)), source)
+    suspend fun searchSourcePage1(source: VodSource, wd: String): List<VodSummary> {
+        if (source.kind == VodSource.KIND_SPIDER) {
+            return CmsParser.parseSearchList(SpiderEngine.search(source, wd), source)
+        }
+        return withContext(Dispatchers.IO) {
+            val query = "ac=videolist&wd=${URLEncoder.encode(wd, "UTF-8")}&pg=1"
+            CmsParser.parseSearchList(fetchJson(source, apiUrl(source, query)), source)
+        }
     }
 
     private suspend fun searchOneSource(source: VodSource, wd: String): List<VodSummary> {
+        // 方案C：spider 搜索=单次 searchContent（TVBox 同语义，无翻页概念）
+        if (source.kind == VodSource.KIND_SPIDER) {
+            return CmsParser.parseSearchList(SpiderEngine.search(source, wd), source)
+        }
         val query = "ac=videolist&wd=${URLEncoder.encode(wd, "UTF-8")}"
         val firstJson = fetchJson(source, apiUrl(source, "$query&pg=1"))
         val list = CmsParser.parseSearchList(firstJson, source).toMutableList()
@@ -81,15 +90,27 @@ class CmsRepository {
     }
 
     /** 首页"最近更新"：带 ac=videolist 取完整字段——无参模式多数源不返回 vod_pic，海报墙会全空白 */
-    suspend fun home(source: VodSource, page: Int): List<VodSummary> = withContext(Dispatchers.IO) {
-        runCatching {
-            CmsParser.parseSearchList(fetchJson(source, apiUrl(source, "ac=videolist&pg=$page")), source)
-        }.getOrDefault(emptyList())
+    suspend fun home(source: VodSource, page: Int): List<VodSummary> {
+        // 方案C：spider homeVod 无翻页（page>1 直接空，交给上层「到底」逻辑）
+        if (source.kind == VodSource.KIND_SPIDER) {
+            if (page > 1) return emptyList()
+            return runCatching { CmsParser.parseSearchList(SpiderEngine.homeVod(source), source) }.getOrDefault(emptyList())
+        }
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                CmsParser.parseSearchList(fetchJson(source, apiUrl(source, "ac=videolist&pg=$page")), source)
+            }.getOrDefault(emptyList())
+        }
     }
 
     /** ac=list 取源分类（影视首页导航用） */
-    suspend fun types(source: VodSource): List<VodType> = withContext(Dispatchers.IO) {
-        runCatching { CmsParser.parseTypes(fetchJson(source, apiUrl(source, "ac=list"))) }.getOrDefault(emptyList())
+    suspend fun types(source: VodSource): List<VodType> {
+        if (source.kind == VodSource.KIND_SPIDER) {
+            return runCatching { CmsParser.parseTypes(SpiderEngine.homeContent(source)) }.getOrDefault(emptyList())
+        }
+        return withContext(Dispatchers.IO) {
+            runCatching { CmsParser.parseTypes(fetchJson(source, apiUrl(source, "ac=list"))) }.getOrDefault(emptyList())
+        }
     }
 
     /** 按分类翻列表页，ac=videolist&t={typeId}&pg= */
@@ -102,24 +123,46 @@ class CmsRepository {
      */
     suspend fun listFiltered(
         source: VodSource, typeId: String, area: String, year: String, lang: String, page: Int,
-    ): Pair<List<VodSummary>, JSONObject?> = withContext(Dispatchers.IO) {
-        val sb = StringBuilder("ac=videolist&t=").append(URLEncoder.encode(typeId, "UTF-8"))
-        if (area.isNotEmpty()) sb.append("&area=").append(URLEncoder.encode(area, "UTF-8"))
-        if (year.isNotEmpty()) sb.append("&year=").append(URLEncoder.encode(year, "UTF-8"))
-        if (lang.isNotEmpty()) sb.append("&lang=").append(URLEncoder.encode(lang, "UTF-8"))
-        sb.append("&pg=").append(page)
-        runCatching {
-            val json = fetchJson(source, apiUrl(source, sb.toString()))
-            CmsParser.parseSearchList(json, source) to json
-        }.getOrDefault(emptyList<VodSummary>() to null)
+    ): Pair<List<VodSummary>, JSONObject?> {
+        // 方案C：spider 分类页=categoryContent(tid,pg,filter,extend)，area/year/lang 走 extend 词典
+        if (source.kind == VodSource.KIND_SPIDER) {
+            val extend = buildMap {
+                if (area.isNotEmpty()) put("area", area)
+                if (year.isNotEmpty()) put("year", year)
+                if (lang.isNotEmpty()) put("lang", lang)
+            }
+            return runCatching {
+                val json = SpiderEngine.category(source, typeId, page, extend)
+                CmsParser.parseSearchList(json, source) to json
+            }.getOrDefault(emptyList<VodSummary>() to null)
+        }
+        return withContext(Dispatchers.IO) {
+            val sb = StringBuilder("ac=videolist&t=").append(URLEncoder.encode(typeId, "UTF-8"))
+            if (area.isNotEmpty()) sb.append("&area=").append(URLEncoder.encode(area, "UTF-8"))
+            if (year.isNotEmpty()) sb.append("&year=").append(URLEncoder.encode(year, "UTF-8"))
+            if (lang.isNotEmpty()) sb.append("&lang=").append(URLEncoder.encode(lang, "UTF-8"))
+            sb.append("&pg=").append(page)
+            runCatching {
+                val json = fetchJson(source, apiUrl(source, sb.toString()))
+                CmsParser.parseSearchList(json, source) to json
+            }.getOrDefault(emptyList<VodSummary>() to null)
+        }
     }
 
     /** 拉详情并写 SWR 分片（web cacheSet(dk, d) 等价）；失败返回 null，旧缓存由调用方自行回读 */
-    suspend fun detail(source: VodSource, id: String): VideoDetail? = withContext(Dispatchers.IO) {
-        runCatching {
-            CmsParser.parseDetail(fetchJson(source, apiUrl(source, "ac=videolist&ids=${URLEncoder.encode(id, "UTF-8")}")), source)
-                ?.also { DetailCache.store(source, id, it) }
-        }.getOrNull()
+    suspend fun detail(source: VodSource, id: String): VideoDetail? {
+        if (source.kind == VodSource.KIND_SPIDER) {
+            return runCatching {
+                CmsParser.parseDetail(SpiderEngine.detail(source, id), source)
+                    ?.also { DetailCache.store(source, id, it) }
+            }.getOrNull()
+        }
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                CmsParser.parseDetail(fetchJson(source, apiUrl(source, "ac=videolist&ids=${URLEncoder.encode(id, "UTF-8")}")), source)
+                    ?.also { DetailCache.store(source, id, it) }
+            }.getOrNull()
+        }
     }
 
     /** 详情缓存回读（不限新鲜度，web cacheGet 语义：旧数据也先上屏秒显） */

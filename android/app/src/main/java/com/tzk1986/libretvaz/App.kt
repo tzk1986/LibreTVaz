@@ -26,6 +26,8 @@ class App : Application() {
             def?.uncaughtException(t, e)
         }
         DiskCache.init(this)
+        // 方案C（用户 2026-12-01 批准）：spider jar 运行时需 Context（jar 落盘/DexClassLoader），冷启动即注入
+        com.tzk1986.libretvaz.data.SpiderEngine.init(this)
         // B3 测速网络指纹需要 ConnectivityManager（用户 2026-11-05 批准）
         com.tzk1986.libretvaz.data.perf.LineSpeed.init(this)
         // 用户 2026-11-06 走查 #8：词库双池 restore（读盘+8000 词 ICU 拼音派生）原落在首屏首次

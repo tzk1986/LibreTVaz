@@ -31,19 +31,40 @@ class SubscriptionParserTest {
         assertEquals("https://epg.com", p.live[0].epg)
     }
 
+    // 方案C（用户 2026-12-01 批准）：spider 源改可导入（kind=spider），脚本/URL 形态仍跳过
     @Test
-    fun `tvbox skips spider and non-importable sites`() {
-        val text = """{"sites":[
-            {"name":"爬虫","api":"csp_xxx","type":3},
-            {"name":"jar","api":"https://x.com/f.jar","type":3},
+    fun `tvbox imports spider sites and skips script forms`() {
+        val text = """{"spider":"https://j.com/all.jar;md5;ab12","sites":[
+            {"name":"爬虫","api":"csp_xxx","type":3,"ext":"https://e.com/api"},
+            {"name":"jar误写","api":"https://x.com/f.jar","type":3},
+            {"name":"脚本","api":"https://x.com/f.js","type":3},
             {"name":"不可搜","api":"https://s.com/api.php/provide/vod","type":1,"searchable":0},
             {"name":"非cms","api":"https://y.com/other","type":4},
             {"name":"cms宽容","api":"https://z.com/api.php/provide/vod/","type":0},
             {"name":"直连","api":"https://w.com/api.php/provide/vod","type":1}
         ]}"""
         val p = SubscriptionParser.parse(text)
-        assertEquals(listOf("cms宽容", "直连"), p.vod.map { it.name })
+        assertEquals(listOf("爬虫", "cms宽容", "直连"), p.vod.map { it.name })
         assertEquals(4, p.skipped)
+        assertEquals("spider", p.vod[0].kind)
+        assertEquals("csp_xxx", p.vod[0].url)
+        assertEquals("https://j.com/all.jar;md5;ab12", p.vod[0].jar)
+        assertEquals("https://e.com/api", p.vod[0].ext)
+    }
+
+    @Test
+    fun `spider jar site override global and object form and fqcn`() {
+        val text = """{"spider":{"url":"https://j.com/g.jar"},"sites":[
+            {"name":"覆写","api":"csp_a","type":3,"jar":"https://j.com/s.jar;md5;ff"},
+            {"name":"全限定","api":"com.github.catvod.spider.B","type":3},
+            {"name":"裸串无名","api":"weird","type":3},
+            {"name":"裸csp无type","api":"csp_c"}
+        ]}"""
+        val p = SubscriptionParser.parse(text)
+        assertEquals(listOf("覆写", "全限定", "裸csp无type"), p.vod.map { it.name })
+        assertEquals(1, p.skipped)
+        assertEquals("https://j.com/s.jar;md5;ff", p.vod[0].jar)
+        assertEquals("https://j.com/g.jar", p.vod[1].jar)
     }
 
     @Test
@@ -63,7 +84,8 @@ class SubscriptionParserTest {
 
     @Test
     fun `no importable source throws`() {
-        val text = """{"sites":[{"name":"爬虫","api":"csp_x","type":3}]}"""
+        // 方案C 后纯 spider 配置可导——改脚本站样本验证仍全跳报错
+        val text = """{"sites":[{"name":"脚本","api":"https://x.com/f.js","type":3}]}"""
         val e = assertThrows(IllegalArgumentException::class.java) { SubscriptionParser.parse(text) }
         assertTrue(e.message!!.contains("跳过"))
     }
@@ -195,8 +217,9 @@ class SubscriptionParserTest {
         }
         assertEquals("multi-repo", p.format)
         assertEquals("多仓", p.name)
-        assertEquals(listOf("A1", "B1"), p.vod.map { it.name })
-        assertEquals(1, p.skipped)
+        // 方案C：repoB 的 csp_x 现在可导
+        assertEquals(listOf("A1", "B1", "Bsp"), p.vod.map { it.name })
+        assertEquals(0, p.skipped)
         assertEquals(3, p.repos)
         assertEquals(1, p.reposFailed)
     }
