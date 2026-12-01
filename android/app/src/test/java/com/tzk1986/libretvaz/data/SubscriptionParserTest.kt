@@ -204,16 +204,32 @@ class SubscriptionParserTest {
         assertEquals(2, p.skipped)
     }
 
+    // 装机实测主订阅形态：jar/ext 为「./x」相对引用——按订阅 URL 目录解析（TVBox Json.java 同义）
+    @Test
+    fun `relative jar and ext resolved against subscription url`() {
+        val text = """{"spider":"./HeChengChaXiu.jar","sites":[
+            {"name":"熊","api":"csp_XBPQ","type":3,"ext":"./XBPQ/a.json"},
+            {"name":"站专","api":"csp_B","type":3,"jar":"./own.jar"}
+        ]}"""
+        val p = SubscriptionParser.parse(text, baseUrl = "https://sub.com/dir/wmz")
+        assertEquals("https://sub.com/dir/HeChengChaXiu.jar", p.vod[0].jar)
+        assertEquals("https://sub.com/dir/XBPQ/a.json", p.vod[0].ext)
+        assertEquals("https://sub.com/dir/own.jar", p.vod[1].jar)
+        // 无来源（粘贴文本）保持原样，不误拼
+        val p2 = SubscriptionParser.parse(text)
+        assertEquals("./HeChengChaXiu.jar", p2.vod[0].jar)
+    }
+
     @Test
     fun `multi repo expands with partial failure`() {
         val p = runBlocking {
-            SubscriptionParser.parseExpanded(multi) { url ->
+            SubscriptionParser.parseExpanded(multi, fetcher = { url ->
                 when (url) {
                     "https://repo/a.json" -> repoA
                     "https://repo/b.json" -> repoB
                     else -> error("404")
                 }
-            }
+            })
         }
         assertEquals("multi-repo", p.format)
         assertEquals("多仓", p.name)
@@ -227,14 +243,14 @@ class SubscriptionParserTest {
     @Test
     fun `multi repo dedups across repos`() {
         val m = """{"urls":[{"url":"https://r/1"},{"url":"https://r/2"}]}"""
-        val p = runBlocking { SubscriptionParser.parseExpanded(m) { repoA } }
+        val p = runBlocking { SubscriptionParser.parseExpanded(m, fetcher = { repoA }) }
         assertEquals(1, p.vod.size)
     }
 
     @Test
     fun `multi repo all failing throws`() {
         val e = assertThrows(IllegalArgumentException::class.java) {
-            runBlocking { SubscriptionParser.parseExpanded(multi) { error("down") } }
+            runBlocking { SubscriptionParser.parseExpanded(multi, fetcher = { error("down") }) }
         }
         assertTrue(e.message!!.contains("多仓展开失败"))
     }
@@ -242,7 +258,7 @@ class SubscriptionParserTest {
     @Test
     fun `tvbox with urls field still parsed as single config`() {
         val text = """{"sites":[{"name":"A","api":"https://a.com/api.php/provide/vod","type":1}],"urls":[]}"""
-        val p = runBlocking { SubscriptionParser.parseExpanded(text) { error("should not fetch") } }
+        val p = runBlocking { SubscriptionParser.parseExpanded(text, fetcher = { error("should not fetch") }) }
         assertEquals("tvbox", p.format)
         assertEquals(0, p.repos)
     }

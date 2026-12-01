@@ -35,7 +35,16 @@ object SubscriptionParser {
     private val PROXY_URL = Pattern.compile("^proxy://", Pattern.CASE_INSENSITIVE)
     private val HTTP_PREFIX = Pattern.compile("^https?://", Pattern.CASE_INSENSITIVE)
 
-    fun parse(text: String): ParsedSubscription = parseRoot(rootOf(text))
+    /** baseUrl=订阅来源 URL：TVBox 语义解析「./x.jar」「./x.json」相对引用（拼订阅目录），粘贴文本无来源传 "" */
+    fun parse(text: String, baseUrl: String = ""): ParsedSubscription = parseRoot(rootOf(text), baseUrl)
+
+    /** TVBox Json.java 同义：jar/ext 不以 http 也不以 '/' 起头 = 订阅地址目录相对拼接；'/'=宿主本地路径原样；对象型内联配置不处理 */
+    private fun resolveRel(raw: String?, base: String): String? {
+        val j = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (j.startsWith("/") || HTTP_PREFIX.matcher(j).find()) return j
+        val dir = base.substringBeforeLast('/', "")
+        return if (dir.isNotEmpty() && HTTP_PREFIX.matcher(dir).find()) dir + "/" + j.removePrefix("./") else j
+    }
 
     private fun rootOf(text: String): Any {
         val raw = text.removePrefix("﻿")
@@ -82,9 +91,9 @@ object SubscriptionParser {
         return out
     }
 
-    private fun parseRoot(root: Any): ParsedSubscription = when {
+    private fun parseRoot(root: Any, baseUrl: String): ParsedSubscription = when {
         root is JSONObject && (root.optJSONArray("sites") != null || root.optJSONArray("lives") != null) ->
-            parseTvbox(root)
+            parseTvbox(root, baseUrl)
         root is JSONArray && root.length() > 0 && allCatalogEntries(root) -> parseCatalog(root)
         root is JSONArray && root.length() > 0 && someCatalogEntries(root) ->
             throw IllegalArgumentException("混用了 baseUrl 与 url 两种条目，请统一格式")
@@ -102,9 +111,10 @@ object SubscriptionParser {
     suspend fun parseExpanded(
         text: String,
         fetcher: suspend (url: String) -> String,
+        baseUrl: String = "",
     ): ParsedSubscription {
         val root = rootOf(text)
-        if (!isMultiRepo(root)) return parseRoot(root)
+        if (!isMultiRepo(root)) return parseRoot(root, baseUrl)
         val arr = (root as JSONObject).optJSONArray("urls")!!
         val entries = (0 until arr.length())
             .mapNotNull { arr.optJSONObject(it) }
@@ -116,7 +126,7 @@ object SubscriptionParser {
                     runCatching {
                         val url = normalizeUrl(entry.opt("url"), false)
                             ?: error("仓库地址无效")
-                        parse(fetcher(url))
+                        parse(fetcher(url), baseUrl = url) // 仓库配置内相对 jar/ext 按仓库地址解析
                     }
                 }
             }.awaitAll()
@@ -236,9 +246,9 @@ object SubscriptionParser {
 
     private class Skips { var count = 0 }
 
-    private fun parseTvbox(root: JSONObject): ParsedSubscription {
+    private fun parseTvbox(root: JSONObject, baseUrl: String): ParsedSubscription {
         val skips = Skips()
-        val vod = collectSites(root.optJSONArray("sites") ?: JSONArray(), skips, globalJar(root))
+        val vod = collectSites(root.optJSONArray("sites") ?: JSONArray(), skips, globalJar(root, baseUrl), baseUrl)
         val live = collectLives(root.optJSONArray("lives") ?: JSONArray(), skips)
         if (vod.isEmpty() && live.isEmpty()) {
             throw IllegalArgumentException(
@@ -249,21 +259,27 @@ object SubscriptionParser {
         return ParsedSubscription(optionalString(root.opt("name")), vod, live, skips.count, "tvbox")
     }
 
-    /** 全局 spider 字段：字符串直存或 {"url":…} 对象（TVBox 两种写法都见） */
-    private fun globalJar(root: JSONObject): String? = when (val v = root.opt("spider")) {
+    /** 全局 spider 字段：字符串直存或 {"url":…} 对象（TVBox 两种写法都见）；相对形态拼订阅目录 */
+    private fun globalJar(root: JSONObject, baseUrl: String): String? = resolveJar(when (val v = root.opt("spider")) {
         is String -> v.trim().takeIf { it.isNotEmpty() }
         is JSONObject -> optionalString(v.opt("url"))
         else -> null
+    }, baseUrl)
+
+    /** jar 相对解析：仅 http 可下载的形态提升为绝对 URL；assets://等本地形态原样（引擎判非 http 报错） */
+    private fun resolveJar(raw: String?, base: String): String? {
+        val r = resolveRel(raw, base) ?: return null
+        return if (HTTP_PREFIX.matcher(r).find()) r else raw
     }
 
-    /** site.ext 原文（字符串/JSON 对象都转文本交给 spider init） */
-    private fun extOf(site: JSONObject): String? = when (val v = site.opt("ext")) {
-        is String -> v.trim().takeIf { it.isNotEmpty() }
+    /** site.ext 原文（字符串/JSON 对象都转文本交给 spider init）；字符串相对形态拼订阅目录 */
+    private fun extOf(site: JSONObject, baseUrl: String): String? = when (val v = site.opt("ext")) {
+        is String -> resolveRel(v.trim().takeIf { it.isNotEmpty() }, baseUrl)
         is JSONObject -> v.toString()
         else -> null
     }
 
-    private fun collectSites(sites: JSONArray, skips: Skips, globalJar: String?): List<VodSource> {
+    private fun collectSites(sites: JSONArray, skips: Skips, globalJar: String?, baseUrl: String): List<VodSource> {
         val seen = HashSet<String>()
         val out = ArrayList<VodSource>()
         for (i in 0 until sites.length()) {
@@ -279,7 +295,7 @@ object SubscriptionParser {
                 if (HTTP_PREFIX.matcher(api).find() || SCRIPT_EXT.matcher(api).find() ||
                     !CSP_NAME.matcher(api).find() && !api.contains('.')
                 ) { skips.count++; continue }
-                val jar = optionalString(site.opt("jar")) ?: globalJar
+                val jar = resolveJar(optionalString(site.opt("jar")), baseUrl) ?: globalJar
                 if (!seen.add("spider:$api:$jar")) continue
                 if (out.size >= MAX_VOD) break
                 out.add(
@@ -287,7 +303,7 @@ object SubscriptionParser {
                         name ?: api, api,
                         kind = VodSource.KIND_SPIDER,
                         headers = parseHeaders(site.opt("headers")),
-                        ext = extOf(site),
+                        ext = extOf(site, baseUrl),
                         jar = jar,
                     ),
                 )

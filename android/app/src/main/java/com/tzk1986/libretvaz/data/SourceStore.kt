@@ -198,7 +198,7 @@ class SourceStore(context: Context) {
         val trimmed = url.trim().removeSuffix("/")
         require(trimmed.startsWith("http://") || trimmed.startsWith("https://")) { "请输入 http(s) 配置链接" }
         val text = getSub(trimmed)
-        val parsed = SubscriptionParser.parseExpanded(text) { repoUrl -> getSub(repoUrl) }
+        val parsed = SubscriptionParser.parseExpanded(text, { repoUrl -> getSub(repoUrl) }, baseUrl = trimmed)
         var vodAdded = 0
         var liveAdded = 0
         mutateVod { list -> vodAdded = mergeVod(list, parsed.vod); true }
@@ -214,7 +214,7 @@ class SourceStore(context: Context) {
         var added = 0
         var anyOk = false
         subs().take(5).forEach { sub ->
-            val parsed = runCatching { SubscriptionParser.parseExpanded(getSub(sub)) { repoUrl -> getSub(repoUrl) } }.getOrNull()
+            val parsed = runCatching { SubscriptionParser.parseExpanded(getSub(sub), { repoUrl -> getSub(repoUrl) }, baseUrl = sub) }.getOrNull()
                 ?: return@forEach // 订阅暂时不可达，退避后再试
             anyOk = true
             mutateVod { list -> added += mergeVod(list, parsed.vod); true }
